@@ -1,8 +1,8 @@
 namespace sippiir
 
 /// A directory that takes up space. `bytes` is what it occupies on disk, `changed` the newest change of it or
-/// anything directly in it, in nanoseconds since 1970.
-pub struct Found { what: str, path: str, care: Care, bytes: u64 = 0, changed: i64 = 0 }
+/// anything directly in it, in nanoseconds since 1970. `project` tells findings in projects from well-known places.
+pub struct Found { what: str, path: str, care: Care, project: bool = false, bytes: u64 = 0, changed: i64 = 0 }
 
 /// What a scan found, and the directories it could not read.
 pub struct Scan { found: Vec<Found>, skipped: Vec<str> }
@@ -41,7 +41,7 @@ pub fn find_projects(root: str, mut scan: Scan) needs { std.sys.Fs } {
             if entry.kind != std.sys.FileKind.Dir { continue }
             let path = std.path.join(dir, entry.name)
             if artifact(entry.name, names) is .Some(what) {
-                scan.found.push(Found { what: what.clone(), path, care: Care.Safe })
+                scan.found.push(Found { what: what.clone(), path, care: Care.Safe, project: true })
             } else if !entry.name.starts_with(".") && entry.name != "node_modules" {
                 todo.push(path)
             }
@@ -57,6 +57,15 @@ fn changed(path: str) -> i64 needs { std.sys.Fs } {
     try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
 }
 
+/// How many helper programs run at once.
+const WIDTH: u64 = 8
+
+fn command(program: str, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd
+}
+
 /// Drops repeated paths, then fills in sizes and dates, largest first.
 pub fn measure(mut scan: Scan) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let seen = Set.new<str>()
@@ -65,19 +74,12 @@ pub fn measure(mut scan: Scan) needs { std.sys.Fs, std.sys.Process } fails { std
     for f in move all {
         if seen.insert(f.path.clone()) { unique.push(move f) }
     }
+    let commands: Vec<std.sys.Command> = []
+    for f in unique { commands.push(command("du", ["-sk", "--", f.path.clone()])) }
+    // du exits with an error when it may not read something, and still reports the rest.
+    let outputs = std.sys.run_batch(commands, WIDTH)?
     let sizes = Map.new<str, u64>()
-    let start: u64 = 0
-    while start < unique.len() {
-        let end = std.num.min(start + 200, unique.len())
-        let args: Vec<str> = ["-sk", "--"]
-        for i in start..end { args.push(unique[i].path.clone()) }
-        let cmd = std.sys.command("du")
-        cmd.args = move args
-        // du exits with an error when it may not read something, and still reports the rest.
-        let out = std.sys.Process.run_status(cmd)?
-        read_sizes(out.stdout, mut sizes)
-        start = end
-    }
+    for out in outputs { read_sizes(out.stdout, mut sizes) }
     for f in mut unique {
         f.bytes = sizes.lookup(f.path) ?? 0
         f.changed = changed(f.path)
@@ -96,4 +98,39 @@ pub fn read_sizes(text: str, mut sizes: Map<str, u64>) {
         let kib = std.num.parse_u64(line[0..tab].trim()) ?? 0
         sizes.insert(line[tab + 1..line.len()].clone(), kib * 1024)
     }
+}
+
+/// Marks findings in projects as `Check` unless Git ignores them and has no file in them, so that something
+/// checked in, or a project without Git, is never taken for disposable.
+pub fn check_git(mut found: Vec<Found>) needs { std.sys.Process } {
+    let commands: Vec<std.sys.Command> = []
+    for f in found {
+        if !f.project { continue }
+        let parent = std.path.parent(f.path) ?? "/"
+        let name = std.path.relative(parent, f.path)
+        // A repository's own configuration must not start programs.
+        let git: Vec<str> = ["-c", "core.fsmonitor=false", "-C", parent.clone()]
+        let tracked = git.clone()
+        for a in ["ls-files", "--", name.clone()] { tracked.push(a.clone()) }
+        let ignored = git.clone()
+        for a in ["check-ignore", "-q", "--", name.clone()] { ignored.push(a.clone()) }
+        commands.push(command("git", tracked))
+        commands.push(command("git", ignored))
+    }
+    let outputs = try { std.sys.run_batch(commands, WIDTH)? } catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.Output>()
+    }
+    let i: u64 = 0
+    for f in mut found {
+        if !f.project { continue }
+        let sure = i + 1 < outputs.len() && disposable(outputs[i], outputs[i + 1])
+        if !sure { f.care = Care.Check }
+        i = i + 2
+    }
+}
+
+/// Whether `git ls-files` listed nothing and `git check-ignore` said yes.
+pub fn disposable(tracked: std.sys.Output, ignored: std.sys.Output) -> bool {
+    let ok = std.sys.Exit.Code { code: 0 }
+    tracked.status == ok && tracked.stdout.is_empty() && ignored.status == ok
 }

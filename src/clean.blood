@@ -1,0 +1,84 @@
+namespace sippiir
+
+/// What `clean` offers: safe entries only.
+pub fn candidates(found: Vec<Found>, all: bool) -> Vec<Found> {
+    found.filter({ f => f.care == Care.Safe && (all || f.bytes >= SMALL) })
+}
+
+/// Entries that did not change for `days` days. One whose date is unknown does not count.
+pub fn unchanged(found: Vec<Found>, now: i64, days: u64) -> Vec<Found> {
+    let limit = now - days.to_i64() * 86400000000000
+    found.filter({ f => f.changed > 0 && f.changed <= limit })
+}
+
+/// The zero-based entries that an answer such as `1 3 5-8` or `all` names, out of `count`.
+pub fn choose(answer: str, count: u64) -> Vec<u64> fails { BadUsage } {
+    let picked = Set.new<u64>()
+    let out: Vec<u64> = []
+    if answer.trim() == "all" {
+        for i in 0..count { out.push(i) }
+        return out
+    }
+    for part in answer.trim().replace(",", " ").split(" ") {
+        if part.is_empty() { continue }
+        let ends = part.split("-")
+        let first = std.num.parse_u64(ends[0]) ?? 0
+        let last = if ends.len() == 1 { first } else { std.num.parse_u64(ends[1]) ?? 0 }
+        if ends.len() > 2 || first == 0 || last < first || last > count {
+            fail BadUsage { message: "$part is not in the list, nothing was changed" }
+        }
+        for n in first..=last {
+            if picked.insert(n) { out.push(n - 1) }
+        }
+    }
+    out
+}
+
+fn ask(question: str) -> str needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    std.sys.Stdio.write_out(question)?
+    let line = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut line)? > 0 {
+        if line.view_of()[line.len() - 1] == 10 { break }
+    }
+    line.to_str()?
+}
+
+/// Moves `path` to the trash, and answers whether it is gone from its place.
+fn trash(path: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    // It may have become something else since the scan.
+    if !is_dir(path) { return false }
+    let cmd = if std.sys.Fs.exists("/usr/bin/trash")? {
+        command("/usr/bin/trash", [path.clone()])
+    } else {
+        command("gio", ["trash", "--", path.clone()])
+    }
+    let _ = std.sys.Process.run_status(cmd)?
+    !std.sys.Fs.exists(path)?
+}
+
+/// Lets the user choose from `found` and moves the choice to the trash. Answers the exit status.
+fn clean(found: Vec<Found>, home: str, now: i64, yes: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BadUsage, std.Malformed, std.sys.IoError } {
+    if found.is_empty() {
+        std.sys.Stdio.write_out("Nothing to clean up.\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out(rows(found, home, now, true))?
+    let answer = if yes { "all" } else { ask("\nMove to the trash (for example 1 3 5-8, or all; empty cancels): ")? }
+    let picked = choose(answer, found.len())?
+    if picked.is_empty() {
+        std.sys.Stdio.write_out("Nothing was changed.\n")?
+        return 0
+    }
+    let bytes: u64 = 0
+    let moved: u64 = 0
+    for i in picked {
+        if trash(found[i].path)? {
+            moved = moved + 1
+            bytes = bytes + found[i].bytes
+        } else {
+            std.sys.Stdio.eprintln("sippiir: could not move ${short(found[i].path, home)}")
+        }
+    }
+    std.sys.Stdio.write_out("Moved $moved of ${picked.len()} to the trash, ${size(bytes)}. Empty the trash to free the space.\n")?
+    if moved == picked.len() { 0 } else { 1 }
+}

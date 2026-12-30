@@ -2,37 +2,55 @@ namespace sippiir
 
 pub const VERSION: str = "0.1.0"
 
-const USAGE: str = r#"sippiir finds what development tools leave on your disk.
+const USAGE: str = r#"sippiir finds what development tools leave on your disk, and cleans it up.
 
-usage: sippiir scan [--all] [--json] [DIR...]
+usage: sippiir scan  [--all] [--older DAYS] [--json] [DIR...]
+       sippiir clean [--all] [--older DAYS] [--yes] [DIR...]
 
-  DIR      also look for build output and dependencies of the projects below DIR
-  --all    list entries smaller than 10 MB too
-  --json   print everything as JSON
+  scan          list what takes up space; only reads
+  clean         choose "safe" entries and move them to the trash
+
+  DIR           also look for build output and dependencies of the projects below DIR
+  --all         include entries smaller than 10 MB
+  --older DAYS  only entries that did not change for this many days
+  --json        print everything as JSON
+  --yes         move all listed entries without asking
   --help, --version
 
-scan only reads. "safe" entries are downloaded or built again when needed,
-"check" entries may hold something you want to keep.
+"safe" entries are downloaded or built again when needed. "check" entries may
+hold something you want to keep; clean never touches them.
 "#
 
-pub struct Options { all: bool = false, json: bool = false, dirs: Vec<str> }
+pub struct Options { clean: bool = false, all: bool = false, json: bool = false, yes: bool = false, older: u64 = 0, dirs: Vec<str> }
 
 @derive(Eq, Show)
 pub struct BadUsage { message: str }
 
-/// The options after `scan`. Everything after `--` is a directory.
-pub fn parse(args: [str]) -> Options fails { BadUsage } {
+/// The command and its options. Everything after `--` is a directory.
+pub fn parse(args: Vec<str>) -> Options fails { BadUsage } {
     let o = Options { dirs: [] }
+    let command = args.get(0) ?? ""
+    if command == "clean" { o.clean = true } else if command != "scan" { fail BadUsage { message: "expected scan or clean, see --help" } }
     let plain = false
-    for a in args {
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        i = i + 1
         if plain || !a.starts_with("-") {
-            o.dirs.push(a.clone())
+            o.dirs.push(a)
         } else if a == "--" {
             plain = true
         } else if a == "--all" {
             o.all = true
-        } else if a == "--json" {
+        } else if a == "--json" && !o.clean {
             o.json = true
+        } else if a == "--yes" && o.clean {
+            o.yes = true
+        } else if a == "--older" {
+            let days = args.get(i) ?? ""
+            o.older = std.num.parse_u64(days) ?? 0
+            if o.older == 0 || o.older > 36500 { fail BadUsage { message: "--older needs a number of days" } }
+            i = i + 1
         } else {
             fail BadUsage { message: "unknown option $a" }
         }
@@ -40,7 +58,7 @@ pub fn parse(args: [str]) -> Options fails { BadUsage } {
     o
 }
 
-fn scan(o: Options) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BadUsage, std.sys.IoError } {
+fn run(o: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BadUsage, std.Malformed, std.sys.IoError } {
     let home = std.sys.Env.var("HOME") ?? ""
     let result = Scan { found: [], skipped: [] }
     if !home.is_empty() { find_places(home, mut result) }
@@ -50,12 +68,17 @@ fn scan(o: Options) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         find_projects(root, mut result)
     }
     measure(mut result)?
+    check_git(mut result.found)
+    let now = std.sys.Clock.wall().ns
+    if o.older > 0 { result.found = unchanged(result.found, now, o.older) }
     if o.json {
         std.sys.Stdio.write_out(json(result))?
-        return
+        return 0
     }
-    std.sys.Stdio.write_out(table(result, home, std.sys.Clock.wall().ns, o.all))?
     for path in result.skipped { std.sys.Stdio.eprintln("sippiir: could not read ${short(path, home)}") }
+    if o.clean { return clean(candidates(result.found, o.all), home, now, o.yes)? }
+    std.sys.Stdio.write_out(table(result, home, now, o.all))?
+    0
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
@@ -69,14 +92,14 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             std.sys.Stdio.write_out("sippiir $VERSION\n")?
             return 0
         }
-        if args.is_empty() || args[0] != "scan" {
+        if args.is_empty() {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
-        scan(parse(args.view_of()[1..args.len()])?)?
-        0
+        run(parse(args)?)?
     } catch {
         BadUsage { message } => { std.sys.Stdio.eprintln("sippiir: $message"); 2 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("sippiir: the answer is not valid text"); 2 }
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("sippiir: $path: ${kind.message()}"); 1 }
     }
 }

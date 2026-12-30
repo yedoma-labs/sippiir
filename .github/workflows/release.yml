@@ -1,0 +1,71 @@
+# Builds the programs for a version tag and publishes them. The tap picks the release up from there.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, asset: sippiir-macos-arm64 }
+          - { os: macos-latest, asset: sippiir-macos-x64, target: x86_64-apple-macosx15.0 }
+          - { os: ubuntu-latest, asset: sippiir-linux-x64 }
+          - { os: ubuntu-24.04-arm, asset: sippiir-linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      ASSET: ${{ matrix.asset }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/install-blood.sh
+      - name: Check that tag, package and program have the same version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qF "version: \"$version\"" package.blood
+          grep -qF "VERSION: str = \"$version\"" src/main.blood
+      - run: blood check && blood lint && blood test
+      - run: blood build sippiir.main --release ${TARGET:+--target "$TARGET"} -o "$ASSET"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+  # Starts every program on the system it is for.
+  verify:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, asset: sippiir-macos-arm64 }
+          - { os: macos-15-intel, asset: sippiir-macos-x64 }
+          - { os: ubuntu-latest, asset: sippiir-linux-x64 }
+          - { os: ubuntu-24.04-arm, asset: sippiir-linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.asset }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libglib2.0-bin
+      - run: chmod +x "$ASSET" && test "$("./$ASSET" --version)" = "sippiir ${GITHUB_REF_NAME#v}"
+      - run: scripts/test-clean.sh "./$ASSET"
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum sippiir-* > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
