@@ -38,28 +38,39 @@ fn right(text: str, width: u64) -> str {
     out
 }
 
-pub fn table(scan: Scan, home: str, now: i64, all: bool) -> str {
+/// One line for each of `found`, with a number to choose it by if `numbered`.
+pub fn rows(found: Vec<Found>, home: str, now: i64, numbered: bool) -> str {
     let out = ""
-    let total: u64 = 0
-    let safe: u64 = 0
-    let hidden: u64 = 0
-    let hidden_bytes: u64 = 0
-    let shown: u64 = 0
-    for f in scan.found {
-        total = total + f.bytes
-        if f.care == Care.Safe { safe = safe + f.bytes }
-        if !all && f.bytes < SMALL {
-            hidden = hidden + 1
-            hidden_bytes = hidden_bytes + f.bytes
-            continue
-        }
-        if shown == 0 { out.push("     SIZE  CHANGED  CARE   WHAT                  PATH\n") }
-        shown = shown + 1
+    if found.is_empty() { return out }
+    if numbered { out.push("   #  ") }
+    out.push("     SIZE  CHANGED  CARE   WHAT                  PATH\n")
+    let n: u64 = 0
+    for f in found {
+        n = n + 1
+        if numbered { out.push("${right("$n", 4)}  ") }
         out.push("${right(size(f.bytes), 9)}  ${right(age(now, f.changed), 7)}  ${left(f.care.word(), 5)}  ${left(f.what, 20)}  ${short(f.path, home)}\n")
     }
-    if hidden > 0 { out.push("$hidden smaller than ${size(SMALL)}, ${size(hidden_bytes)} together (--all lists them)\n") }
-    if shown > 0 { out.push("\n") }
-    out.push("${size(total)} found, ${size(safe)} of it safe to delete. Nothing was changed.\n")
+    out
+}
+
+pub fn total(found: Vec<Found>) -> u64 {
+    let sum: u64 = 0
+    for f in found { sum = sum + f.bytes }
+    sum
+}
+
+pub fn table(scan: Scan, home: str, now: i64, all: bool) -> str {
+    let shown: Vec<Found> = []
+    let small: Vec<Found> = []
+    let safe: u64 = 0
+    for f in scan.found {
+        if f.care == Care.Safe { safe = safe + f.bytes }
+        if all || f.bytes >= SMALL { shown.push(f.clone()) } else { small.push(f.clone()) }
+    }
+    let out = rows(shown, home, now, false)
+    if !small.is_empty() { out.push("${small.len()} smaller than ${size(SMALL)}, ${size(total(small))} together (--all lists them)\n") }
+    if !shown.is_empty() { out.push("\n") }
+    out.push("${size(total(scan.found))} found, ${size(safe)} of it safe to delete. Nothing was changed.\n")
     out
 }
 
