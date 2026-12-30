@@ -1,0 +1,67 @@
+namespace sippiir
+
+/// Whether something can go without a second thought.
+@derive(Copy, Eq, Show)
+pub enum Care {
+    /// Tools download or build it again.
+    Safe,
+    /// May hold something that cannot be made again.
+    Check,
+}
+
+pub fn Care.word(c: Care) -> str {
+    match c {
+        .Safe => "safe",
+        .Check => "check",
+    }
+}
+
+/// A well-known location below the home directory. With `each`, every directory in it is listed on its own.
+pub struct Place { what: str, path: str, each: bool = false, care: Care = Care.Safe }
+
+/// Locations that do not exist are skipped, so one list serves macOS and Linux.
+pub fn places() -> Vec<Place> {
+    [
+        Place { what: "Gradle cache", path: ".gradle/caches", each: true },
+        Place { what: "Gradle version", path: ".gradle/wrapper/dists", each: true },
+        Place { what: "Gradle daemon logs", path: ".gradle/daemon" },
+        Place { what: "Kotlin/Native", path: ".konan", each: true },
+        Place { what: "Android emulator", path: ".android/avd", each: true, care: Care.Check },
+        Place { what: "Android system image", path: "Library/Android/sdk/system-images", each: true },
+        Place { what: "Android system image", path: "Android/Sdk/system-images", each: true },
+        Place { what: "Xcode DerivedData", path: "Library/Developer/Xcode/DerivedData", each: true },
+        Place { what: "Xcode archives", path: "Library/Developer/Xcode/Archives", care: Care.Check },
+        Place { what: "iOS device support", path: "Library/Developer/Xcode/iOS DeviceSupport", each: true },
+        Place { what: "iOS simulators", path: "Library/Developer/CoreSimulator/Devices", care: Care.Check },
+        Place { what: "Simulator cache", path: "Library/Developer/CoreSimulator/Caches" },
+        Place { what: "CocoaPods cache", path: "Library/Caches/CocoaPods" },
+        Place { what: "SwiftPM cache", path: "Library/Caches/org.swift.swiftpm" },
+        Place { what: "Homebrew cache", path: "Library/Caches/Homebrew" },
+        Place { what: "Homebrew cache", path: ".cache/Homebrew" },
+        Place { what: "npm cache", path: ".npm" },
+        Place { what: "pnpm store", path: "Library/pnpm/store" },
+        Place { what: "pnpm store", path: ".local/share/pnpm/store" },
+        Place { what: "Yarn cache", path: "Library/Caches/Yarn" },
+        Place { what: "Yarn cache", path: ".cache/yarn" },
+        Place { what: "pip cache", path: "Library/Caches/pip" },
+        Place { what: "pip cache", path: ".cache/pip" },
+        Place { what: "Dart packages", path: ".pub-cache/hosted" },
+        Place { what: "Cargo registry", path: ".cargo/registry" },
+    ]
+}
+
+/// What a directory called `name` is when `siblings` lie next to it, or nothing if it is not known to be
+/// disposable. A bare `build` or `target` counts only next to the build file that creates it.
+pub fn artifact(name: str, siblings: Vec<str>) -> Option<str> {
+    let gradle = siblings.contains("build.gradle.kts") || siblings.contains("build.gradle")
+    let settings = siblings.contains("settings.gradle.kts") || siblings.contains("settings.gradle")
+    if name == "node_modules" && siblings.contains("package.json") { return .Some("node_modules") }
+    if name == "build" && gradle { return .Some("Gradle build") }
+    if name == "build" && siblings.contains("pubspec.yaml") { return .Some("Flutter build") }
+    if name == ".gradle" && (gradle || settings) { return .Some("Gradle project cache") }
+    if name == ".dart_tool" && siblings.contains("pubspec.yaml") { return .Some("Dart project cache") }
+    if name == "Pods" && siblings.contains("Podfile") { return .Some("CocoaPods") }
+    if name == "target" && siblings.contains("Cargo.toml") { return .Some("Cargo build") }
+    if name == ".build" && siblings.contains("Package.swift") { return .Some("SwiftPM build") }
+    .None
+}

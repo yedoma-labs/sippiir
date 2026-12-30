@@ -1,0 +1,81 @@
+namespace sippiir
+
+pub const SMALL: u64 = 10000000
+
+/// `bytes` in decimal units, as Finder shows them.
+pub fn size(bytes: u64) -> str {
+    if bytes >= 1000000000 {
+        let tenths = bytes / 100000000
+        return "${tenths / 10}.${tenths % 10} GB"
+    }
+    if bytes >= 1000000 { return "${bytes / 1000000} MB" }
+    "${bytes / 1000} kB"
+}
+
+/// How long ago `then` was, in whole days.
+pub fn age(now: i64, then: i64) -> str {
+    if then <= 0 { return "?" }
+    let days = std.num.max(now - then, 0) / 86400000000000
+    if days == 0 { "today" } else { "${days}d" }
+}
+
+/// `path` with `home` written as `~`.
+pub fn short(path: str, home: str) -> str {
+    if !home.is_empty() && path.starts_with("$home/") { return "~${path[home.len()..path.len()]}" }
+    path.clone()
+}
+
+fn left(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+fn right(text: str, width: u64) -> str {
+    let out = ""
+    while out.len() + text.len() < width { out.push(" ") }
+    out.push(text)
+    out
+}
+
+pub fn table(scan: Scan, home: str, now: i64, all: bool) -> str {
+    let out = ""
+    let total: u64 = 0
+    let safe: u64 = 0
+    let hidden: u64 = 0
+    let hidden_bytes: u64 = 0
+    let shown: u64 = 0
+    for f in scan.found {
+        total = total + f.bytes
+        if f.care == Care.Safe { safe = safe + f.bytes }
+        if !all && f.bytes < SMALL {
+            hidden = hidden + 1
+            hidden_bytes = hidden_bytes + f.bytes
+            continue
+        }
+        if shown == 0 { out.push("     SIZE  CHANGED  CARE   WHAT                  PATH\n") }
+        shown = shown + 1
+        out.push("${right(size(f.bytes), 9)}  ${right(age(now, f.changed), 7)}  ${left(f.care.word(), 5)}  ${left(f.what, 20)}  ${short(f.path, home)}\n")
+    }
+    if hidden > 0 { out.push("$hidden smaller than ${size(SMALL)}, ${size(hidden_bytes)} together (--all lists them)\n") }
+    if shown > 0 { out.push("\n") }
+    out.push("${size(total)} found, ${size(safe)} of it safe to delete. Nothing was changed.\n")
+    out
+}
+
+@derive(std.Json)
+struct Row { what: str, path: str, care: str, bytes: u64, changed: i64 }
+
+@derive(std.Json)
+struct Rows { found: Vec<Row>, skipped: Vec<str> }
+
+/// Everything found, for scripts. `changed` is in seconds since 1970.
+pub fn json(scan: Scan) -> str {
+    let found: Vec<Row> = []
+    for f in scan.found {
+        found.push(Row { what: f.what.clone(), path: f.path.clone(), care: f.care.word(), bytes: f.bytes, changed: f.changed / 1000000000 })
+    }
+    let text = std.json.encode(Rows { found, skipped: scan.skipped.clone() })
+    text.push("\n")
+    text
+}

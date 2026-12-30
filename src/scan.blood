@@ -1,0 +1,99 @@
+namespace sippiir
+
+/// A directory that takes up space. `bytes` is what it occupies on disk, `changed` the newest change of it or
+/// anything directly in it, in nanoseconds since 1970.
+pub struct Found { what: str, path: str, care: Care, bytes: u64 = 0, changed: i64 = 0 }
+
+/// What a scan found, and the directories it could not read.
+pub struct Scan { found: Vec<Found>, skipped: Vec<str> }
+
+/// The well-known locations below `home`.
+pub fn find_places(home: str, mut scan: Scan) needs { std.sys.Fs } {
+    for place in places() {
+        let path = std.path.join(home, place.path)
+        if !is_dir(path) { continue }
+        if !place.each {
+            scan.found.push(Found { what: place.what.clone(), path, care: place.care })
+            continue
+        }
+        let entries = try { std.sys.Fs.list(path)? } catch {
+            std.sys.IoError { .. } => { scan.skipped.push(path.clone()); continue }
+        }
+        for entry in entries {
+            if entry.kind != std.sys.FileKind.Dir { continue }
+            scan.found.push(Found { what: place.what.clone(), path: std.path.join(path, entry.name), care: place.care })
+        }
+    }
+}
+
+/// Build output and dependencies of the projects below `root`. Symbolic links are never followed, and hidden
+/// directories are entered only as `root` itself.
+pub fn find_projects(root: str, mut scan: Scan) needs { std.sys.Fs } {
+    let todo: Vec<str> = [root.clone()]
+    while !todo.is_empty() {
+        let dir = todo.pop() ?? ""
+        let entries = try { std.sys.Fs.list(dir)? } catch {
+            std.sys.IoError { .. } => { scan.skipped.push(dir.clone()); continue }
+        }
+        let names: Vec<str> = []
+        for entry in entries { names.push(entry.name.clone()) }
+        for entry in entries {
+            if entry.kind != std.sys.FileKind.Dir { continue }
+            let path = std.path.join(dir, entry.name)
+            if artifact(entry.name, names) is .Some(what) {
+                scan.found.push(Found { what: what.clone(), path, care: Care.Safe })
+            } else if !entry.name.starts_with(".") && entry.name != "node_modules" {
+                todo.push(path)
+            }
+        }
+    }
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+}
+
+fn changed(path: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+}
+
+/// Drops repeated paths, then fills in sizes and dates, largest first.
+pub fn measure(mut scan: Scan) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let seen = Set.new<str>()
+    let unique: Vec<Found> = []
+    let all = std.mem.take(mut scan.found)
+    for f in move all {
+        if seen.insert(f.path.clone()) { unique.push(move f) }
+    }
+    let sizes = Map.new<str, u64>()
+    let start: u64 = 0
+    while start < unique.len() {
+        let end = std.num.min(start + 200, unique.len())
+        let args: Vec<str> = ["-sk", "--"]
+        for i in start..end { args.push(unique[i].path.clone()) }
+        let cmd = std.sys.command("du")
+        cmd.args = move args
+        // du exits with an error when it may not read something, and still reports the rest.
+        let out = std.sys.Process.run_status(cmd)?
+        read_sizes(out.stdout, mut sizes)
+        start = end
+    }
+    for f in mut unique {
+        f.bytes = sizes.lookup(f.path) ?? 0
+        f.changed = changed(f.path)
+        let entries = try { std.sys.Fs.list(f.path)? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+        for entry in entries { f.changed = std.num.max(f.changed, changed(std.path.join(f.path, entry.name))) }
+    }
+    unique.sort_by({ (a: Found, b: Found) -> Ordering => b.bytes.cmp(a.bytes) })
+    scan.found = move unique
+}
+
+/// Reads the output of `du -sk`: kibibytes, a tab and the path on each line.
+pub fn read_sizes(text: str, mut sizes: Map<str, u64>) {
+    for line in text.lines() {
+        let tab = line.find("\t") ?? line.len()
+        if tab == line.len() { continue }
+        let kib = std.num.parse_u64(line[0..tab].trim()) ?? 0
+        sizes.insert(line[tab + 1..line.len()].clone(), kib * 1024)
+    }
+}

@@ -1,0 +1,82 @@
+namespace sippiir
+
+pub const VERSION: str = "0.1.0"
+
+const USAGE: str = r#"sippiir finds what development tools leave on your disk.
+
+usage: sippiir scan [--all] [--json] [DIR...]
+
+  DIR      also look for build output and dependencies of the projects below DIR
+  --all    list entries smaller than 10 MB too
+  --json   print everything as JSON
+  --help, --version
+
+scan only reads. "safe" entries are downloaded or built again when needed,
+"check" entries may hold something you want to keep.
+"#
+
+pub struct Options { all: bool = false, json: bool = false, dirs: Vec<str> }
+
+@derive(Eq, Show)
+pub struct BadUsage { message: str }
+
+/// The options after `scan`. Everything after `--` is a directory.
+pub fn parse(args: [str]) -> Options fails { BadUsage } {
+    let o = Options { dirs: [] }
+    let plain = false
+    for a in args {
+        if plain || !a.starts_with("-") {
+            o.dirs.push(a.clone())
+        } else if a == "--" {
+            plain = true
+        } else if a == "--all" {
+            o.all = true
+        } else if a == "--json" {
+            o.json = true
+        } else {
+            fail BadUsage { message: "unknown option $a" }
+        }
+    }
+    o
+}
+
+fn scan(o: Options) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BadUsage, std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let result = Scan { found: [], skipped: [] }
+    if !home.is_empty() { find_places(home, mut result) }
+    for dir in o.dirs {
+        let root = std.sys.Fs.resolve(dir)?
+        if !is_dir(root) { fail BadUsage { message: "$dir is not a directory" } }
+        find_projects(root, mut result)
+    }
+    measure(mut result)?
+    if o.json {
+        std.sys.Stdio.write_out(json(result))?
+        return
+    }
+    std.sys.Stdio.write_out(table(result, home, std.sys.Clock.wall().ns, o.all))?
+    for path in result.skipped { std.sys.Stdio.eprintln("sippiir: could not read ${short(path, home)}") }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    try {
+        if args.contains("--help") || args.contains("-h") {
+            std.sys.Stdio.write_out(USAGE)?
+            return 0
+        }
+        if args.contains("--version") {
+            std.sys.Stdio.write_out("sippiir $VERSION\n")?
+            return 0
+        }
+        if args.is_empty() || args[0] != "scan" {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        scan(parse(args.view_of()[1..args.len()])?)?
+        0
+    } catch {
+        BadUsage { message } => { std.sys.Stdio.eprintln("sippiir: $message"); 2 }
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("sippiir: $path: ${kind.message()}"); 1 }
+    }
+}

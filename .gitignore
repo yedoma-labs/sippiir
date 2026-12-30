@@ -1,0 +1,5 @@
+.blood/
+*.o
+/sippiir
+/dist/
+.DS_Store

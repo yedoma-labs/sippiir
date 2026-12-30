@@ -1,0 +1,8 @@
+Package {
+    name: "sippiir"
+    version: "0.1.0"
+    entry: "sippiir.main"
+    src: "src"
+    toolchain: "0.0.28"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+}

@@ -1,0 +1,83 @@
+namespace sippiir
+
+fn whats(scan: Scan) -> str {
+    let out = ""
+    for f in scan.found { out.push("${f.what}:${f.path}\n") }
+    out
+}
+
+test "build directories count only next to their build file" {
+    assert artifact("build", ["build", "build.gradle.kts"]).is_some()
+    assert artifact("build", ["build", "README.md"]).is_none()
+    assert artifact("target", ["target", "Cargo.toml"]).is_some()
+    assert artifact("target", ["target"]).is_none()
+    assert artifact("src", ["src", "build.gradle.kts", "package.json"]).is_none()
+}
+
+test "projects are found, links and nested artifacts are not" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/web/node_modules/dep/node_modules")?
+        std.sys.write_text("/w/web/package.json", "{}")?
+        std.sys.write_text("/w/web/node_modules/dep/package.json", "{}")?
+        std.sys.Fs.make_dir_all("/w/app/build")?
+        std.sys.write_text("/w/app/build.gradle.kts", "")?
+        std.sys.Fs.make_dir_all("/w/notes/build")?
+        std.sys.Fs.symlink("/w/app", "/w/link")?
+        let s = Scan { found: [], skipped: [] }
+        find_projects("/w", mut s)
+        let text = whats(s)
+        assert s.found.len() == 2
+        assert text.contains("node_modules:/w/web/node_modules\n")
+        assert text.contains("Gradle build:/w/app/build\n")
+    }
+}
+
+test "well-known places" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h/.gradle/caches/9.9.4")?
+        std.sys.write_text("/h/.gradle/caches/CACHEDIR.TAG", "")?
+        std.sys.Fs.make_dir_all("/h/Library/Developer/Xcode/Archives")?
+        let s = Scan { found: [], skipped: [] }
+        find_places("/h", mut s)
+        assert whats(s) == "Gradle cache:/h/.gradle/caches/9.9.4\nXcode archives:/h/Library/Developer/Xcode/Archives\n"
+        assert s.found[1].care == Care.Check
+    }
+}
+
+test "du output" {
+    let sizes = Map.new<str, u64>()
+    read_sizes("12\t/a b/c\n0\t/d\nnonsense\n", mut sizes)
+    assert sizes.len() == 2
+    assert (sizes.lookup("/a b/c") ?? 0) == 12288
+}
+
+test "sizes, ages and paths" {
+    assert size(12345678901) == "12.3 GB"
+    assert size(10000000) == "10 MB"
+    assert size(4096) == "4 kB"
+    assert age(86400000000000 * 3, 86400000000000) == "2d"
+    assert age(5, 9) == "today"
+    assert age(5, 0) == "?"
+    assert short("/h/x", "/h") == "~/x"
+    assert short("/home/x", "/h") == "/home/x"
+}
+
+test "the table adds up and hides small entries" {
+    let s = Scan { found: [
+        Found { what: "A", path: "/h/a", care: Care.Safe, bytes: 2000000000 },
+        Found { what: "B", path: "/h/b", care: Care.Check, bytes: 1000000000 },
+        Found { what: "C", path: "/h/c", care: Care.Safe, bytes: 1000 },
+    ], skipped: [] }
+    let text = table(s, "/h", 0, false)
+    assert text.contains("3.0 GB found, 2.0 GB of it safe")
+    assert !text.contains("~/c")
+    assert table(s, "/h", 0, true).contains("~/c")
+}
+
+test "options" {
+    let o = parse(["--all", "x", "--", "--json"])?
+    assert o.all && !o.json
+    assert o.dirs == ["x", "--json"]
+    let bad = try { let _ = parse(["--delete"])?; false } catch { BadUsage { .. } => true }
+    assert bad
+}
